@@ -1,6 +1,6 @@
 import { areas, booking, KITCHEN_CLOSES_BEFORE_MIN, pickup } from "../data/cafe.ts";
 import type { AreaId } from "../data/cafe.ts";
-import { findItem } from "../data/menu.ts";
+import { findItem, resolveItem } from "../data/menu.ts";
 import { addDays, daysBetween, dayOfWeek, fromMinutes, hoursFor, isDate, isTime, localNow, toMinutes } from "./time.ts";
 import type { LocalNow } from "./time.ts";
 import type { Order, OrderLine, Reservation, SlotOption } from "./types.ts";
@@ -208,9 +208,10 @@ export function placeOrder(request: OrderRequest, now: LocalNow = localNow()): O
   if (raw.length > pickup.maxLines) return { ok: false, problem: "too_many" };
 
   const lines: OrderLine[] = [];
-  for (const entry of raw as { id?: unknown; qty?: unknown; note?: unknown }[]) {
-    const item = findItem(String(entry?.id ?? ""));
-    if (!item) return { ok: false, problem: "unknown_item", detail: clean(entry?.id, 40) };
+  for (const entry of raw as { id?: unknown; item?: unknown; qty?: unknown; note?: unknown }[]) {
+    const asked = entry?.item ?? entry?.id ?? "";
+    const item = resolveItem(String(asked));
+    if (!item) return { ok: false, problem: "unknown_item", detail: clean(asked, 40) };
     const qty = Math.round(Number(entry?.qty ?? 1));
     if (!Number.isFinite(qty) || qty < 1 || qty > pickup.maxItemsPerLine) return { ok: false, problem: "bad_quantity", detail: item.name };
     const note = clean(entry?.note, 80);

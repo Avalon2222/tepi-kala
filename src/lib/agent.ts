@@ -23,29 +23,21 @@ const DEFAULT_MODELS: ModelChoice[] = [
   { id: "qwen/qwen3.8-27b", extra: { reasoning_effort: "none" } },
 ];
 
-const MAX_TOKENS = 700;
-const MAX_ROUNDS = 4;
+const MAX_TOKENS = 500;
+const MAX_ROUNDS = 3;
 const DEADLINE_MS = 24_000;
 const PER_CALL_MS = 12_000;
 
 /* ---------- tool definitions ---------- */
 
-const itemIds = menu.map((item) => item.id);
+/*
+ * Kept small and loose on purpose. Every token of the definitions is sent with every
+ * request, and the provider rejects a whole answer when a call does not fit a strict
+ * schema. The tools validate everything themselves instead.
+ */
 const areaIds = areas.map((area) => area.id);
 
 export const toolDefinitions = [
-  {
-    type: "function",
-    function: {
-      name: "show_menu_items",
-      description: "Show menu cards (name, price, description) to the guest. Call whenever you recommend, compare or describe specific items.",
-      parameters: {
-        type: "object",
-        properties: { item_ids: { type: "array", items: { type: "string", enum: itemIds }, minItems: 1, maxItems: 4 } },
-        required: ["item_ids"],
-      },
-    },
-  },
   {
     type: "function",
     function: {
@@ -54,10 +46,10 @@ export const toolDefinitions = [
       parameters: {
         type: "object",
         properties: {
-          date: { type: "string", description: "YYYY-MM-DD, from the calendar" },
+          date: { type: "string", description: "YYYY-MM-DD" },
           time: { type: "string", description: "HH:MM, 24-hour" },
-          party: { type: "integer", description: "Number of guests" },
-          area: { type: "string", enum: areaIds, description: "Only when the guest asks for a specific area" },
+          party: { type: "integer" },
+          area: { type: "string", enum: areaIds, description: "Only if the guest asked for it" },
         },
         required: ["date", "time", "party"],
       },
@@ -67,17 +59,17 @@ export const toolDefinitions = [
     type: "function",
     function: {
       name: "book_table",
-      description: "Create the reservation. Call only when the guest has asked to book and you have date, time, party size and their name.",
+      description: "Create the reservation (checks availability itself). Needs the guest's name.",
       parameters: {
         type: "object",
         properties: {
-          name: { type: "string", description: "The guest's name" },
+          name: { type: "string" },
           date: { type: "string", description: "YYYY-MM-DD" },
           time: { type: "string", description: "HH:MM, 24-hour" },
           party: { type: "integer" },
           area: { type: "string", enum: areaIds },
-          contact: { type: "string", description: "WhatsApp number, if the guest gave one" },
-          note: { type: "string", description: "Special requests, e.g. birthday, high chair" },
+          contact: { type: "string", description: "WhatsApp number, if given" },
+          note: { type: "string", description: "Special requests" },
         },
         required: ["name", "date", "time", "party"],
       },
@@ -87,25 +79,24 @@ export const toolDefinitions = [
     type: "function",
     function: {
       name: "place_pickup_order",
-      description: "Create a pickup order for today. Call only after the guest confirmed the order you read back and gave a name.",
+      description: "Create a pickup order for today, after the guest confirmed it and gave a name.",
       parameters: {
         type: "object",
         properties: {
           name: { type: "string" },
           items: {
             type: "array",
-            minItems: 1,
             items: {
               type: "object",
               properties: {
-                id: { type: "string", enum: itemIds },
-                qty: { type: "integer", minimum: 1, maximum: 10 },
-                note: { type: "string", description: "e.g. iced, less sugar, oat milk, not spicy" },
+                item: { type: "string", description: "Exact menu name" },
+                qty: { type: "integer" },
+                note: { type: "string", description: "e.g. iced, less sugar, oat milk" },
               },
-              required: ["id", "qty"],
+              required: ["item", "qty"],
             },
           },
-          pickup_time: { type: "string", description: "HH:MM today. Leave out for as soon as possible." },
+          pickup_time: { type: "string", description: "HH:MM today; leave out for as soon as possible" },
         },
         required: ["name", "items"],
       },
@@ -118,12 +109,6 @@ export const toolDefinitions = [
 export type ToolOutcome = { result: unknown; card?: Card; step?: Step; memo?: string };
 
 export function runTool(name: string, args: Record<string, unknown>, now: LocalNow): ToolOutcome {
-  if (name === "show_menu_items") {
-    const ids = (Array.isArray(args.item_ids) ? args.item_ids : []).map(String).filter((id) => findItem(id)).slice(0, 4);
-    if (!ids.length) return { result: { ok: false, problem: "unknown_item" } };
-    return { result: { ok: true, shown: ids }, card: { type: "menu", items: ids }, step: "menu", memo: `kartu menu ditampilkan: ${ids.join(", ")}` };
-  }
-
   if (name === "check_tables") {
     const check = checkTables(args, now);
     const summary = check.ok
@@ -174,6 +159,53 @@ export function runTool(name: string, args: Record<string, unknown>, now: LocalN
   return { result: { ok: false, problem: "unknown_tool" } };
 }
 
+/* ---------- menu cards ---------- */
+
+/** Menu items a text names, in the order they appear. Longer names win, so "Es Kopi Susu Kala" is not also read as a shorter item. */
+export function namedItems(text: string): string[] {
+  const lower = text.toLowerCase();
+  const taken: { start: number; end: number; id: string }[] = [];
+  for (const item of [...menu].sort((a, b) => b.name.length - a.name.length)) {
+    const name = item.name.toLowerCase();
+    for (let start = lower.indexOf(name); start >= 0; start = lower.indexOf(name, start + 1)) {
+      const end = start + name.length;
+      const wholeWord = !/[a-z0-9]/.test(lower[start - 1] || "") && !/[a-z0-9]/.test(lower[end] || "");
+      if (wholeWord && !taken.some((span) => start < span.end && end > span.start)) taken.push({ start, end, id: item.id });
+    }
+  }
+  return [...new Set(taken.sort((a, b) => a.start - b.start).map((span) => span.id))];
+}
+
+const MENU_NOTE = "kartu menu ditampilkan";
+
+/** Items whose cards the guest has already seen in this conversation, read from the assistant's own records. */
+export function shownItems(history: ChatTurn[]): string[] {
+  const notes = history
+    .filter((turn) => turn.role === "assistant")
+    .flatMap((turn) => turn.content.match(new RegExp(`${MENU_NOTE}: [^|\\]]*`, "g")) ?? []);
+  return namedItems(notes.join(" | "));
+}
+
+type Answer = { reply: string; cards: Card[]; steps: Step[]; memo?: string };
+
+/**
+ * The model recommends in words; the cards come from here. Every item the reply names
+ * (up to four) gets its card, unless a ticket, receipt or slot choice is already on
+ * screen or the guest has seen all of those cards before.
+ */
+export function withMenuCards(answer: Answer, alreadyShown: string[] = []): Answer {
+  if (answer.cards.length) return answer;
+  const ids = namedItems(answer.reply);
+  if (!ids.length || ids.length > 4 || ids.every((id) => alreadyShown.includes(id))) return answer;
+  const note = `${MENU_NOTE}: ${ids.map((id) => findItem(id)!.name).join(", ")}`;
+  return {
+    ...answer,
+    cards: [{ type: "menu", items: ids }],
+    steps: answer.steps.includes("menu") ? answer.steps : [...answer.steps, "menu"],
+    memo: answer.memo ? answer.memo.replace(/\]$/, ` | ${note}]`) : `[catatan sistem: ${note}]`,
+  };
+}
+
 /* ---------- talking to the model ---------- */
 
 type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
@@ -193,9 +225,13 @@ export type AgentResult = {
 
 class HttpError extends Error {
   status: number;
-  constructor(status: number) {
+  code: string;
+  retryAfter: number;
+  constructor(status: number, code = "", retryAfter = 0) {
     super(`HTTP ${status}`);
     this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
@@ -215,15 +251,21 @@ export function cleanReply(text: unknown): string {
     .trim();
 }
 
-async function call(key: string, body: Record<string, unknown>, remainingMs: number): Promise<{ content: string | null; tool_calls?: ToolCall[] }> {
+type ModelMessage = { content: string | null; tool_calls?: ToolCall[] };
+
+async function call(key: string, body: Record<string, unknown>, remainingMs: number): Promise<ModelMessage> {
   const response = await fetch(API_URL, {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(Math.max(1000, Math.min(PER_CALL_MS, remainingMs))),
   });
-  if (!response.ok) throw new HttpError(response.status);
-  const data = (await response.json()) as { choices?: { message?: { content?: string | null; tool_calls?: ToolCall[] } }[] };
+  if (!response.ok) {
+    const problem = (await response.json().catch(() => null)) as { error?: { code?: unknown; type?: unknown } } | null;
+    const code = String(problem?.error?.code || problem?.error?.type || "").replace(/[^a-z0-9_]/gi, "").slice(0, 40);
+    throw new HttpError(response.status, code, Number(response.headers.get("retry-after")) || 0);
+  }
+  const data = (await response.json()) as { choices?: { message?: ModelMessage }[] };
   const message = data.choices?.[0]?.message;
   return { content: message?.content ?? null, tool_calls: message?.tool_calls };
 }
@@ -237,110 +279,86 @@ function parseArgs(raw: string): Record<string, unknown> {
   }
 }
 
-/** One full answer with one model: the model may call tools for a few rounds before it replies. */
-async function converse(key: string, model: ModelChoice, base: ApiMessage[], now: LocalNow, deadline: number): Promise<Answer> {
-  const messages = [...base];
+/** A model that just answered "rate limited" is left alone until its limit resets. */
+const restingUntil = new Map<string, number>();
+const MAX_REST_MS = 60_000;
+
+class Unavailable extends Error {}
+
+export async function askAgent(key: string, history: ChatTurn[], uiLang: Lang, now: LocalNow = localNow()): Promise<AgentResult> {
+  const deadline = Date.now() + DEADLINE_MS;
+  const attempts: AgentResult["attempts"] = [];
+  const models = modelList();
+  const messages: ApiMessage[] = [{ role: "system", content: systemPrompt(now, uiLang) }, ...history.map((turn) => ({ role: turn.role, content: turn.content }) as ApiMessage)];
   const cards: Card[] = [];
   const steps: Step[] = [];
   const memos: string[] = [];
+  let current = 0;
 
-  for (let round = 0; round <= MAX_ROUNDS; round++) {
-    const remaining = deadline - Date.now();
-    if (remaining < 1500) throw new Error("deadline");
-    const lastRound = round === MAX_ROUNDS;
-    const message = await call(
-      key,
-      {
-        model: model.id,
-        temperature: 0.3,
-        max_completion_tokens: MAX_TOKENS,
-        messages,
-        tools: toolDefinitions,
-        tool_choice: lastRound ? "none" : "auto",
-        ...(model.extra || {}),
-      },
-      remaining,
-    );
-
-    const calls = lastRound ? [] : (message.tool_calls ?? []).slice(0, 4);
-    if (!calls.length) {
-      const reply = cleanReply(message.content);
-      if (!reply) throw new Error("empty");
-      return withMenuCards({ reply, cards, steps, ...(memos.length ? { memo: `[catatan sistem: ${memos.join(" | ")}]` } : {}) });
-    }
-
-    messages.push({ role: "assistant", content: message.content ?? "", tool_calls: calls });
-    for (const toolCall of calls) {
-      const outcome = runTool(toolCall.function.name, parseArgs(toolCall.function.arguments), now);
-      if (outcome.card) {
-        // A newer card of the same kind replaces the older one, so the guest sees one menu and one set of slots.
-        const same = cards.findIndex((card) => card.type === outcome.card!.type && (card.type === "menu" || card.type === "slots"));
-        if (same >= 0) cards.splice(same, 1);
-        cards.push(outcome.card);
+  /** One request, moving down the list of models when one is busy or fails. The model that answers keeps the conversation. */
+  async function next(toolChoice: "auto" | "none"): Promise<ModelMessage> {
+    for (; current < models.length; current++) {
+      const model = models[current]!;
+      const remaining = deadline - Date.now();
+      if (remaining < 1500) throw new Unavailable("deadline");
+      if ((restingUntil.get(model.id) ?? 0) > Date.now()) {
+        attempts.push({ model: model.id, result: "resting" });
+        continue;
       }
-      if (outcome.step && !steps.includes(outcome.step)) steps.push(outcome.step);
-      if (outcome.memo) memos.push(outcome.memo);
-      messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(outcome.result) });
+      try {
+        const message = await call(
+          key,
+          { model: model.id, temperature: 0.3, max_completion_tokens: MAX_TOKENS, messages, tools: toolDefinitions, tool_choice: toolChoice, ...(model.extra || {}) },
+          remaining,
+        );
+        const usable = (message.tool_calls?.length ?? 0) > 0 || cleanReply(message.content);
+        if (usable) return message;
+        attempts.push({ model: model.id, result: "empty" });
+      } catch (error) {
+        const http = error instanceof HttpError ? error : null;
+        attempts.push({ model: model.id, result: http ? `${http.status}${http.code ? ` ${http.code}` : ""}` : (error as Error).name || "error" });
+        if (http?.status === 429) restingUntil.set(model.id, Date.now() + Math.min(MAX_REST_MS, Math.max(5, http.retryAfter) * 1000));
+        if (http && (http.status === 401 || http.status === 403)) throw new Unavailable("key");
+      }
     }
+    throw new Unavailable("models");
   }
-  throw new Error("rounds");
-}
 
-/** Menu items the reply names, in the order they appear. Longer names win, so "Es Kopi Susu Kala" is not also read as a shorter item. */
-export function namedItems(reply: string): string[] {
-  const text = reply.toLowerCase();
-  const taken: { start: number; end: number; id: string }[] = [];
-  for (const item of [...menu].sort((a, b) => b.name.length - a.name.length)) {
-    const name = item.name.toLowerCase();
-    for (let start = text.indexOf(name); start >= 0; start = text.indexOf(name, start + 1)) {
-      const end = start + name.length;
-      const wholeWord = !/[a-z0-9]/.test(text[start - 1] || "") && !/[a-z0-9]/.test(text[end] || "");
-      if (wholeWord && !taken.some((span) => start < span.end && end > span.start)) taken.push({ start, end, id: item.id });
+  try {
+    for (let round = 0; round <= MAX_ROUNDS; round++) {
+      const lastRound = round === MAX_ROUNDS;
+      const message = await next(lastRound ? "none" : "auto");
+      const calls = lastRound ? [] : (message.tool_calls ?? []).slice(0, 3);
+
+      if (!calls.length) {
+        const reply = cleanReply(message.content);
+        if (!reply) break;
+        attempts.push({ model: models[current]!.id, result: "ok" });
+        const answer = withMenuCards({ reply, cards: tidy(cards), steps, ...(memos.length ? { memo: `[catatan sistem: ${memos.join(" | ")}]` } : {}) }, shownItems(history));
+        return { ...answer, model: models[current]!.id, attempts };
+      }
+
+      messages.push({ role: "assistant", content: message.content ?? "", tool_calls: calls });
+      for (const toolCall of calls) {
+        const outcome = runTool(toolCall.function.name, parseArgs(toolCall.function.arguments), now);
+        if (outcome.card) {
+          // A newer set of slots replaces the older one, so the guest sees one choice.
+          const same = cards.findIndex((card) => card.type === "slots" && outcome.card!.type === "slots");
+          if (same >= 0) cards.splice(same, 1);
+          cards.push(outcome.card);
+        }
+        if (outcome.step && !steps.includes(outcome.step)) steps.push(outcome.step);
+        if (outcome.memo) memos.push(outcome.memo);
+        messages.push({ role: "tool", tool_call_id: toolCall.id, content: JSON.stringify(outcome.result) });
+      }
     }
+  } catch (error) {
+    if (!(error instanceof Unavailable)) throw error;
   }
-  return [...new Set(taken.sort((a, b) => a.start - b.start).map((span) => span.id))];
-}
-
-/**
- * Safety net: when the model recommends items in words but forgets to call show_menu_items,
- * the guest still gets the cards. Left alone when a ticket, receipt or slot choice is on screen.
- */
-type Answer = { reply: string; cards: Card[]; steps: Step[]; memo?: string };
-
-export function withMenuCards(result: Answer): Answer {
-  if (result.cards.length) return result;
-  const ids = namedItems(result.reply);
-  if (!ids.length || ids.length > 4) return result;
-  const note = `kartu menu ditampilkan: ${ids.join(", ")}`;
-  return {
-    ...result,
-    cards: [{ type: "menu", items: ids }],
-    steps: result.steps.includes("menu") ? result.steps : [...result.steps, "menu"],
-    memo: result.memo ? result.memo.replace(/\]$/, ` | ${note}]`) : `[catatan sistem: ${note}]`,
-  };
+  return { cards: [], steps: [], attempts };
 }
 
 /** Slot cards are only useful while the question is open; drop them once a ticket exists. */
 function tidy(cards: Card[]): Card[] {
   return cards.some((card) => card.type === "reservation") ? cards.filter((card) => card.type !== "slots") : cards;
-}
-
-export async function askAgent(key: string, history: ChatTurn[], uiLang: Lang, now: LocalNow = localNow()): Promise<AgentResult> {
-  const deadline = Date.now() + DEADLINE_MS;
-  const attempts: AgentResult["attempts"] = [];
-  const base: ApiMessage[] = [{ role: "system", content: systemPrompt(now, uiLang) }, ...history.map((turn) => ({ role: turn.role, content: turn.content }) as ApiMessage)];
-
-  for (const model of modelList()) {
-    if (deadline - Date.now() < 2500) break;
-    try {
-      const result = await converse(key, model, base, now, deadline);
-      attempts.push({ model: model.id, result: "ok" });
-      return { ...result, cards: tidy(result.cards), model: model.id, attempts };
-    } catch (error) {
-      const status = error instanceof HttpError ? error.status : 0;
-      attempts.push({ model: model.id, result: String(status || (error as Error).message || "error") });
-      if (status === 401 || status === 403) break;
-    }
-  }
-  return { cards: [], steps: [], attempts };
 }

@@ -1,7 +1,7 @@
 import { areas, booking, cafe, facts, hours, KITCHEN_CLOSES_BEFORE_MIN, pickup } from "../data/cafe.ts";
 import type { AreaId } from "../data/cafe.ts";
-import { categories, findItem, menu } from "../data/menu.ts";
-import type { Category, MenuItem, Tag } from "../data/menu.ts";
+import { allergenLabels, categories, findItem, menu } from "../data/menu.ts";
+import type { Allergen, Category, MenuItem, Tag } from "../data/menu.ts";
 import { rupiah } from "./format.ts";
 import { detectLang, normalize, parseArea, parseContact, parseDate, parseItems, parseName, parseParty, parseTime } from "./parse.ts";
 import type { ParsedItem } from "./parse.ts";
@@ -273,12 +273,28 @@ function readTaste(n: string): Taste | undefined {
   return { want, avoid, categories: cats, label };
 }
 
+const ALLERGEN_WORDS: [Allergen, RegExp][] = [
+  ["kacang", /\b(kacang|nuts?|peanuts?|walnuts?)\b/],
+  ["susu", /\b(susu|dairy|milk|laktosa|lactose|keju|cheese)\b/],
+  ["gluten", /\b(gluten|gandum|wheat|terigu)\b/],
+  ["telur", /\b(telur|eggs?)\b/],
+  ["ikan", /\b(ikan|fish|seafood|udang|shrimp|terasi)\b/],
+];
+
+/** Ingredients the guest says they cannot have: "alergi kacang", "dairy free", "tanpa gluten". */
+export function avoidedAllergens(n: string): Allergen[] {
+  if (!/\b(alergi|alergen|allerg\w*|intoleran\w*|tanpa|bebas|free|without|no|nggak bisa|gak bisa|tidak bisa|can t (have|eat))\b/.test(n)) return [];
+  return ALLERGEN_WORDS.filter(([, pattern]) => pattern.test(n)).map(([allergen]) => allergen);
+}
+
 function recommend(taste: Taste | undefined, n: string, lang: Lang): Answer {
   const id = lang === "id";
   const vegetarian = /\b(vegetarian|vege)\b/.test(n);
   let pool = menu.filter((item) => !taste || !taste.categories.length || taste.categories.includes(item.category));
   if (vegetarian) pool = pool.filter((item) => item.tags.includes("vegetarian") || item.tags.includes("vegan"));
   if (taste) pool = pool.filter((item) => !taste.avoid.some((tag) => item.tags.includes(tag)));
+  const allergens = avoidedAllergens(n);
+  pool = pool.filter((item) => !allergens.some((allergen) => item.allergens.includes(allergen)));
   // "Anything vegan?" or "something spicy" with no category usually means food.
   const foodFirst = Boolean(taste && !taste.categories.length && (vegetarian || taste.want.includes("vegan") || taste.want.includes("pedas")));
   const score = (item: MenuItem) =>
@@ -305,6 +321,13 @@ function recommend(taste: Taste | undefined, n: string, lang: Lang): Answer {
       ? `Yang paling sering dipesan di sini: ${list}.`
       : `The most ordered here: ${list}.`;
   const tail = id ? "Mau saya pesankan untuk pickup, atau reservasi meja sekalian?" : "Shall I put one in for pickup, or book you a table?";
+  if (allergens.length) {
+    const without = allergens.map((allergen) => allergenLabels[allergen][lang]).join(id ? " dan " : " or ");
+    const safe = id
+      ? `Yang dibuat tanpa ${without}: ${list}. Dapur mengolah semua bahan itu, jadi jejak silang tetap mungkin.`
+      : `Made without ${without}: ${list}. The kitchen handles all of these ingredients, so traces are possible.`;
+    return { reply: safe, cards: [{ type: "menu", items: picks.map((item) => item.id) }], steps: ["menu"] };
+  }
   return { reply: `${lead} ${tail}`, cards: [{ type: "menu", items: picks.map((item) => item.id) }], steps: ["menu"] };
 }
 
@@ -493,15 +516,20 @@ export function quickReply(history: ChatTurn[], uiLang: Lang, now: LocalNow = lo
 
   const taste = readTaste(n);
   const asksAdvice = /\b(rekomen\w*|saran\w*|suggest\w*|recommend\w*|favorit|favourite|favorite|best ?seller|paling (enak|laris|laku|favorit)|andalan|signature|enaknya apa|apa yang enak|yang enak apa|bingung|what s good|what is good|should i (get|try|order)|cocok|popular|populer)\b/.test(n);
-  if (/\b(alergi|alergen|allerg\w*|gluten|laktosa|lactose|dairy free|bebas susu|tanpa susu)\b/.test(n) && !taste?.want.includes("vegan")) {
-    const safe = menu.filter((item) => (/(gluten)/.test(n) ? !item.allergens.includes("gluten") : !item.allergens.includes("susu")) && ["makanan", "camilan", "pastry"].includes(item.category)).slice(0, 4);
+  const avoided = avoidedAllergens(n);
+  if (avoided.length && !asksAdvice && !taste) {
+    const safe = menu.filter((item) => !avoided.some((allergen) => item.allergens.includes(allergen)) && ["makanan", "camilan", "pastry"].includes(item.category)).slice(0, 4);
+    const names = avoided.map((allergen) => allergenLabels[allergen][lang]).join(id ? " dan " : " or ");
     return {
       reply: id
-        ? `Ini pilihan makanan ${/(gluten)/.test(n) ? "tanpa gluten" : "tanpa susu"} di menu kami. Dapur mengolah semua bahan itu, jadi jejak silang tetap mungkin. Sebut alerginya, nanti saya cek per menu.`
-        : `These dishes are made ${/(gluten)/.test(n) ? "without gluten" : "without dairy"}. The kitchen handles all of these ingredients, so traces are possible. Tell me the allergy and I will check item by item.`,
+        ? `Ini pilihan makanan tanpa ${names} di menu kami. Dapur mengolah semua bahan itu, jadi jejak silang tetap mungkin.`
+        : `These dishes are made without ${names}. The kitchen handles all of these ingredients, so traces are possible.`,
       cards: [{ type: "menu", items: safe.map((item) => item.id) }],
       steps: ["menu"],
     };
+  }
+  if (/\b(alergi|alergen|allerg\w*)\b/.test(n) && !asksAdvice && !taste) {
+    return answer(id ? "Boleh sebut alerginya, Kak? Misalnya kacang, susu, gluten, telur atau ikan. Nanti saya carikan menu yang aman." : "Which allergy is it? For example nuts, dairy, gluten, egg or fish. I will find the dishes without it.");
   }
   if (asksAdvice || taste) {
     if (/\b(menu|daftar|list)\b/.test(n) && !asksAdvice && taste && !taste.want.length && !taste.avoid.length) return menuAnswer(n, lang);

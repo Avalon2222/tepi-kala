@@ -127,3 +127,18 @@ test("other topics are declined, and nothing ever reads as broken", () => {
     }
   }
 });
+
+test("a stated allergy is never ignored", () => {
+  const nuts = quickReply([{ role: "user", content: "Do you have anything vegan to eat? I am allergic to nuts." }], "en", now);
+  const shown = nuts.cards.flatMap((card) => (card.type === "menu" ? card.items : []));
+  assert.ok(shown.length > 0);
+  assert.ok(!shown.includes("gado-gado-mangkok") && !shown.includes("banana-bread"), shown.join(", "));
+  assert.match(nuts.reply, /without nuts/);
+
+  const kacang = quickReply([{ role: "user", content: "aku alergi kacang, makanan apa yang aman?" }], "id", now);
+  assert.ok(!kacang.cards.flatMap((card) => (card.type === "menu" ? card.items : [])).includes("gado-gado-mangkok"));
+  assert.match(kacang.reply, /tanpa kacang/);
+
+  const which = quickReply([{ role: "user", content: "saya punya alergi" }], "id", now);
+  assert.match(which.reply, /sebut alerginya/);
+});

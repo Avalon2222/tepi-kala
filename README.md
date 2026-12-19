@@ -40,7 +40,6 @@ Setiap reservasi dan pesanan juga muncul di panel **Inbox pemilik**, lengkap den
 
 ```
 Tamu  →  /api/chat  →  Model bahasa (Groq)  ⇄  Alat kafe
-                              │                  ├─ show_menu_items
                               │                  ├─ check_tables
                               │                  ├─ book_table
                               │                  └─ place_pickup_order
@@ -50,6 +49,7 @@ Tamu  →  /api/chat  →  Model bahasa (Groq)  ⇄  Alat kafe
 
 - **Model menulis, alat yang memutuskan.** Model memilih kata dan kapan memanggil alat. Ketersediaan meja, kode reservasi, dan total harga selalu dihitung di server dari `src/data/`, jadi tidak ada harga atau jadwal yang dikarang.
 - **Dua mode, satu otak.** Dengan `GROQ_API_KEY`, jawaban ditulis model bahasa. Tanpa kunci, atau saat model sedang penuh, mode jawaban cepat (`src/lib/quick.ts`) membaca kata kunci, tanggal, jam, dan nama menu dari pesan, lalu memakai alat yang sama.
+- **Hemat token.** Kartu menu dipasang server dari nama item yang disebut model, jadi rekomendasi cukup satu panggilan. Kalau satu model kena limit, permintaan pindah ke model berikutnya tanpa mengulang dari awal.
 - **Tidak ada yang disimpan.** Percakapan hanya hidup di browser pengunjung. Server tidak mencatat isi chat.
 - **Dijaga.** Hanya situsnya sendiri yang boleh memanggil API, ada batas jumlah pesan per pengunjung, dan asisten menolak topik di luar urusan kafe.
 

@@ -2,8 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cafe } from "../src/data/cafe.ts";
 import { menu } from "../src/data/menu.ts";
-import { cleanReply, namedItems, runTool, toolDefinitions, withMenuCards } from "../src/lib/agent.ts";
-import { rupiah } from "../src/lib/format.ts";
+import { cleanReply, namedItems, runTool, shownItems, toolDefinitions, withMenuCards } from "../src/lib/agent.ts";
 import { LIMIT_PER_WINDOW, originAllowed, rateLimit } from "../src/lib/guard.ts";
 import { clockText, knowledgeText, systemPrompt } from "../src/lib/prompt.ts";
 import { localNow } from "../src/lib/time.ts";
@@ -11,36 +10,32 @@ import { localNow } from "../src/lib/time.ts";
 // Tuesday 22 December 2026, 10:00 in Bandung.
 const now = localNow(new Date("2026-12-22T03:00:00Z"));
 
-test("the model is told every item, price and id", () => {
+test("the model is told every item and price, in a prompt small enough for the free tier", () => {
   const text = knowledgeText();
   for (const item of menu) {
-    assert.ok(text.includes(item.name), item.name);
-    assert.ok(text.includes(`[id: ${item.id}]`), item.id);
-    assert.ok(text.includes(rupiah(item.price, "en")), item.name);
+    assert.ok(text.includes(`- ${item.name}, ${item.price / 1000}: `), item.name);
   }
   assert.ok(text.includes(cafe.address));
-  assert.ok(systemPrompt(now, "id").length < 16_000, `prompt is ${systemPrompt(now, "id").length} characters`);
+  assert.match(text, /Mon-Thu 08:00-22:00, Fri-Sat 08:00-23:00, Sun 08:00-21:00/);
+  assert.match(text, /Gado-gado Mangkok, 34: .*\| nuts\)/);
+  const size = systemPrompt(now, "id").length + JSON.stringify(toolDefinitions).length;
+  assert.ok(size < 12_000, `prompt and tools are ${size} characters`);
 });
 
 test("the model knows what day it is", () => {
   const text = clockText(now);
   assert.match(text, /Local time is 10:00 on Tuesday, 22 December 2026/);
   assert.match(text, /OPEN now and closes at 22:00/);
-  assert.match(text, /2026-12-26 = Saturday, 26 December/);
+  assert.match(text, /Tue 2026-12-22 \(today\), Wed 2026-12-23 \(tomorrow\)/);
+  assert.match(text, /Sat 2026-12-26/);
   assert.match(clockText(localNow(new Date("2026-12-22T16:00:00Z"))), /CLOSED now/);
 });
 
-test("tool definitions only offer real items and areas", () => {
-  const names = toolDefinitions.map((tool) => tool.function.name);
-  assert.deepEqual(names, ["show_menu_items", "check_tables", "book_table", "place_pickup_order"]);
-  assert.deepEqual([...toolDefinitions[0].function.parameters.properties.item_ids.items.enum], menu.map((item) => item.id));
+test("the model gets three small tools", () => {
+  assert.deepEqual(toolDefinitions.map((tool) => tool.function.name), ["check_tables", "book_table", "place_pickup_order"]);
 });
 
 test("tools turn into cards, steps and a record", () => {
-  const shown = runTool("show_menu_items", { item_ids: ["americano", "tidak-ada", "matcha-latte"] }, now);
-  assert.deepEqual(shown.card, { type: "menu", items: ["americano", "matcha-latte"] });
-  assert.equal(shown.step, "menu");
-
   const free = runTool("check_tables", { date: "2026-12-23", time: "15:00", party: 2 }, now);
   assert.equal((free.result as { ok: boolean }).ok, true);
   assert.equal(free.card, undefined);
@@ -58,8 +53,13 @@ test("tools turn into cards, steps and a record", () => {
   const order = runTool("place_pickup_order", { name: "Dimas", items: [{ id: "americano", qty: 2 }] }, now);
   assert.equal(order.card?.type === "order" && order.card.order.total, 48_000);
 
+  // The model writes menu names, not ids.
+  const byName = runTool("place_pickup_order", { name: "Dimas", items: [{ item: "Es Kopi Susu Kala", qty: 2 }, { item: "croissant butter", qty: 1 }] }, now);
+  assert.equal(byName.card?.type === "order" && byName.card.order.total, 76_000);
+  const unknown = runTool("place_pickup_order", { name: "Dimas", items: [{ item: "Es Teh Manis", qty: 1 }] }, now);
+  assert.deepEqual(unknown.result, { ok: false, problem: "unknown_item", detail: "Es Teh Manis" });
+
   assert.deepEqual(runTool("delete_everything", {}, now).result, { ok: false, problem: "unknown_tool" });
-  assert.deepEqual(runTool("show_menu_items", { item_ids: "semua" }, now).result, { ok: false, problem: "unknown_item" });
 });
 
 test("replies are cleaned before they reach the guest", () => {
@@ -81,14 +81,14 @@ test("only the site itself may call the chat API, within a limit", () => {
   assert.equal(rateLimit("203.0.113.9", 1_000 + 11 * 60 * 1000).blocked, false);
 });
 
-test("items named in a reply get their cards even when the model skips the tool", () => {
+test("items the reply names get their cards", () => {
   assert.deepEqual(namedItems("Coba **Es Kopi Susu Kala** atau **Kopi Susu Pandan**, dua-duanya manis."), ["es-kopi-susu-kala", "kopi-susu-pandan"]);
   assert.deepEqual(namedItems("Kami buka sampai jam 23.00."), []);
 
   const plain = withMenuCards({ reply: "Coba **Es Kopi Susu Kala**.", cards: [], steps: [] });
   assert.deepEqual(plain.cards, [{ type: "menu", items: ["es-kopi-susu-kala"] }]);
   assert.deepEqual(plain.steps, ["menu"]);
-  assert.match(plain.memo || "", /^\[catatan sistem: kartu menu ditampilkan: es-kopi-susu-kala\]$/);
+  assert.equal(plain.memo, "[catatan sistem: kartu menu ditampilkan: Es Kopi Susu Kala]");
 
   const untouched = withMenuCards({ reply: "Kami buka sampai jam 23.00.", cards: [], steps: [] });
   assert.equal(untouched.cards.length, 0);
@@ -96,4 +96,22 @@ test("items named in a reply get their cards even when the model skips the tool"
 
   const everything = withMenuCards({ reply: menu.slice(0, 6).map((item) => item.name).join(", "), cards: [], steps: [] });
   assert.equal(everything.cards.length, 0, "a long list is not turned into cards");
+});
+
+test("cards the guest has already seen are not shown again", () => {
+  const history = [
+    { role: "user" as const, content: "rekomendasi dong" },
+    { role: "assistant" as const, content: `Coba **Es Kopi Susu Kala** atau **Kopi Susu Pandan**.\n${"[catatan sistem: kartu menu ditampilkan: Es Kopi Susu Kala, Kopi Susu Pandan]"}` },
+    { role: "user" as const, content: "pesan 2 es kopi susu kala" },
+  ];
+  assert.deepEqual(shownItems(history), ["es-kopi-susu-kala", "kopi-susu-pandan"]);
+
+  const readBack = withMenuCards({ reply: "2 **Es Kopi Susu Kala** untuk pickup, benar, Kak?", cards: [], steps: [] }, shownItems(history));
+  assert.equal(readBack.cards.length, 0);
+
+  const oneNew = withMenuCards({ reply: "Bisa, **Es Kopi Susu Kala** cocok dengan **Croissant Butter**.", cards: [], steps: [] }, shownItems(history));
+  assert.deepEqual(oneNew.cards, [{ type: "menu", items: ["es-kopi-susu-kala", "croissant-butter"] }]);
+
+  const ticket = withMenuCards({ reply: "Pesanan **Es Kopi Susu Kala** masuk.", cards: [{ type: "menu", items: ["americano"] }], steps: [] });
+  assert.deepEqual(ticket.cards, [{ type: "menu", items: ["americano"] }], "other cards are left alone");
 });

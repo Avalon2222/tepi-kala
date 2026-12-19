@@ -401,3 +401,17 @@ export const menu: MenuItem[] = [
 export function findItem(id: string): MenuItem | undefined {
   return menu.find((item) => item.id === id);
 }
+
+/** Finds an item by id, menu name or alias, the way a person (or a language model) would write it. */
+export function resolveItem(text: string): MenuItem | undefined {
+  const wanted = text.trim().toLowerCase().replace(/\s+/g, " ");
+  if (!wanted) return undefined;
+  const slug = wanted.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const exact =
+    menu.find((item) => item.id === wanted || item.id === slug) ||
+    menu.find((item) => item.name.toLowerCase() === wanted) ||
+    menu.find((item) => (item.aliases ?? []).some((alias) => alias.toLowerCase() === wanted));
+  if (exact) return exact;
+  const partial = menu.filter((item) => item.name.toLowerCase().includes(wanted) || wanted.includes(item.name.toLowerCase()));
+  return partial.length === 1 ? partial[0] : undefined;
+}
