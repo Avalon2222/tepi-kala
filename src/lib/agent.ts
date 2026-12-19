@@ -1,5 +1,6 @@
 import { areas } from "../data/cafe.ts";
 import { findItem, menu } from "../data/menu.ts";
+import { detectLang } from "./parse.ts";
 import { systemPrompt } from "./prompt.ts";
 import { localNow } from "./time.ts";
 import type { LocalNow } from "./time.ts";
@@ -254,6 +255,12 @@ export function cleanReply(text: unknown): string {
     .trim();
 }
 
+/** House style: Indonesian replies write times as 19.00. Models tend to copy the 19:00 the tools use. */
+export function houseStyle(reply: string, uiLang: Lang): string {
+  if ((detectLang(reply) ?? uiLang) !== "id") return reply;
+  return reply.replace(/\b([01]?\d|2[0-3]):([0-5]\d)\b/g, "$1.$2");
+}
+
 type ModelMessage = { content: string | null; tool_calls?: ToolCall[] };
 
 async function call(key: string, body: Record<string, unknown>, remainingMs: number): Promise<ModelMessage> {
@@ -334,7 +341,7 @@ export async function askAgent(key: string, history: ChatTurn[], uiLang: Lang, n
       const calls = lastRound ? [] : (message.tool_calls ?? []).slice(0, 3);
 
       if (!calls.length) {
-        const reply = cleanReply(message.content);
+        const reply = houseStyle(cleanReply(message.content), uiLang);
         if (!reply) break;
         attempts.push({ model: models[current]!.id, result: "ok" });
         const answer = withMenuCards({ reply, cards: tidy(cards), steps, ...(memos.length ? { memo: `[catatan sistem: ${memos.join(" | ")}]` } : {}) }, shownItems(history));

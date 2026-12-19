@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cafe } from "../src/data/cafe.ts";
 import { menu } from "../src/data/menu.ts";
-import { cleanReply, namedItems, runTool, shownItems, toolDefinitions, withMenuCards } from "../src/lib/agent.ts";
+import { cleanReply, houseStyle, namedItems, runTool, shownItems, toolDefinitions, withMenuCards } from "../src/lib/agent.ts";
 import { LIMIT_PER_WINDOW, originAllowed, rateLimit } from "../src/lib/guard.ts";
 import { clockText, knowledgeText, systemPrompt } from "../src/lib/prompt.ts";
 import { localNow } from "../src/lib/time.ts";
@@ -119,4 +119,10 @@ test("cards the guest has already seen are not shown again", () => {
 
   const ticket = withMenuCards({ reply: "Pesanan **Es Kopi Susu Kala** masuk.", cards: [{ type: "menu", items: ["americano"] }], steps: [] });
   assert.deepEqual(ticket.cards, [{ type: "menu", items: ["americano"] }], "other cards are left alone");
+});
+
+test("Indonesian replies use the house time format", () => {
+  assert.equal(houseStyle("Meja untuk 4 orang jam 15:00 sudah saya catat, Kak.", "id"), "Meja untuk 4 orang jam 15.00 sudah saya catat, Kak.");
+  assert.equal(houseStyle("Your table for four at 3:00 pm is booked, see you then.", "id"), "Your table for four at 3:00 pm is booked, see you then.");
+  assert.equal(houseStyle("TK-8ZQF, 19:30", "id"), "TK-8ZQF, 19.30");
 });
