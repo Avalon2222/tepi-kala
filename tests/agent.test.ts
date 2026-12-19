@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cafe } from "../src/data/cafe.ts";
 import { menu } from "../src/data/menu.ts";
-import { cleanReply, houseStyle, namedItems, runTool, shownItems, toolDefinitions, withMenuCards } from "../src/lib/agent.ts";
+import { cleanReply, houseStyle, namedItems, replyLanguage, runTool, shownItems, toolDefinitions, withMenuCards } from "../src/lib/agent.ts";
 import { LIMIT_PER_WINDOW, originAllowed, rateLimit } from "../src/lib/guard.ts";
 import { clockText, knowledgeText, systemPrompt } from "../src/lib/prompt.ts";
 import { localNow } from "../src/lib/time.ts";
@@ -125,4 +125,22 @@ test("Indonesian replies use the house time format", () => {
   assert.equal(houseStyle("Meja untuk 4 orang jam 15:00 sudah saya catat, Kak.", "id"), "Meja untuk 4 orang jam 15.00 sudah saya catat, Kak.");
   assert.equal(houseStyle("Your table for four at 3:00 pm is booked, see you then.", "id"), "Your table for four at 3:00 pm is booked, see you then.");
   assert.equal(houseStyle("TK-8ZQF, 19:30", "id"), "TK-8ZQF, 19.30");
+});
+
+test("the reply follows the guest's language, not the page's", () => {
+  assert.equal(replyLanguage([{ role: "user", content: "Hi! Is there parking, and what time do you close today?" }], "id"), "en");
+  assert.equal(replyLanguage([{ role: "user", content: "lagi buka nggak?" }], "en"), "id");
+  assert.equal(
+    replyLanguage(
+      [
+        { role: "user", content: "Can I book a table for two tomorrow?" },
+        { role: "assistant", content: "Sure, what time?" },
+        { role: "user", content: "7 pm" },
+      ],
+      "id",
+    ),
+    "en",
+  );
+  assert.equal(replyLanguage([{ role: "user", content: "ok" }], "id"), "id");
+  assert.match(systemPrompt(now, "en"), /reply in English\.$/);
 });

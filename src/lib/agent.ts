@@ -289,6 +289,16 @@ function parseArgs(raw: string): Record<string, unknown> {
   }
 }
 
+/** The language to answer in: that of the guest's latest message that shows one, else the page language. */
+export function replyLanguage(history: ChatTurn[], uiLang: Lang): Lang {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const turn = history[index]!;
+    const lang = turn.role === "user" ? detectLang(turn.content) : undefined;
+    if (lang) return lang;
+  }
+  return uiLang;
+}
+
 /** A model that just answered "rate limited" is left alone until its limit resets. */
 const restingUntil = new Map<string, number>();
 const MAX_REST_MS = 60_000;
@@ -299,7 +309,8 @@ export async function askAgent(key: string, history: ChatTurn[], uiLang: Lang, n
   const deadline = Date.now() + DEADLINE_MS;
   const attempts: AgentResult["attempts"] = [];
   const models = modelList();
-  const messages: ApiMessage[] = [{ role: "system", content: systemPrompt(now, uiLang) }, ...history.map((turn) => ({ role: turn.role, content: turn.content }) as ApiMessage)];
+  const lang = replyLanguage(history, uiLang);
+  const messages: ApiMessage[] = [{ role: "system", content: systemPrompt(now, lang) }, ...history.map((turn) => ({ role: turn.role, content: turn.content }) as ApiMessage)];
   const cards: Card[] = [];
   const steps: Step[] = [];
   const memos: string[] = [];
@@ -341,7 +352,7 @@ export async function askAgent(key: string, history: ChatTurn[], uiLang: Lang, n
       const calls = lastRound ? [] : (message.tool_calls ?? []).slice(0, 3);
 
       if (!calls.length) {
-        const reply = houseStyle(cleanReply(message.content), uiLang);
+        const reply = houseStyle(cleanReply(message.content), lang);
         if (!reply) break;
         attempts.push({ model: models[current]!.id, result: "ok" });
         const answer = withMenuCards({ reply, cards: tidy(cards), steps, ...(memos.length ? { memo: `[catatan sistem: ${memos.join(" | ")}]` } : {}) }, shownItems(history));
