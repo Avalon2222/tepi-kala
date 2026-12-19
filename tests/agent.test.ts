@@ -90,6 +90,11 @@ test("items the reply names get their cards", () => {
   assert.deepEqual(plain.steps, ["menu"]);
   assert.equal(plain.memo, "[catatan sistem: kartu menu ditampilkan: Es Kopi Susu Kala]");
 
+  const ingredient = withMenuCards({ reply: "- **Es Kopi Susu Kala**: espresso dengan susu segar\n- **Mocha Kala**: espresso dan cokelat", cards: [], steps: [] });
+  assert.deepEqual(ingredient.cards, [{ type: "menu", items: ["es-kopi-susu-kala", "mocha-kala"] }], "only the names in bold count");
+  const noBold = withMenuCards({ reply: "Americano kami Rp 24.000, Kak.", cards: [], steps: [] });
+  assert.deepEqual(noBold.cards, [{ type: "menu", items: ["americano"] }]);
+
   const untouched = withMenuCards({ reply: "Kami buka sampai jam 23.00.", cards: [], steps: [] });
   assert.equal(untouched.cards.length, 0);
   assert.equal(untouched.memo, undefined);

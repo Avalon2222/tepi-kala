@@ -195,7 +195,10 @@ type Answer = { reply: string; cards: Card[]; steps: Step[]; memo?: string };
  */
 export function withMenuCards(answer: Answer, alreadyShown: string[] = []): Answer {
   if (answer.cards.length) return answer;
-  const ids = namedItems(answer.reply);
+  // Names in bold are the ones being offered; "espresso" in a description is only an ingredient.
+  const bold = [...answer.reply.matchAll(/\*\*([^*]+)\*\*/g)].map((match) => match[1]).join(" | ");
+  const offered = namedItems(bold);
+  const ids = offered.length ? offered : namedItems(answer.reply);
   if (!ids.length || ids.length > 4 || ids.every((id) => alreadyShown.includes(id))) return answer;
   const note = `${MENU_NOTE}: ${ids.map((id) => findItem(id)!.name).join(", ")}`;
   return {
