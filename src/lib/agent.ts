@@ -238,7 +238,7 @@ function parseArgs(raw: string): Record<string, unknown> {
 }
 
 /** One full answer with one model: the model may call tools for a few rounds before it replies. */
-async function converse(key: string, model: ModelChoice, base: ApiMessage[], now: LocalNow, deadline: number): Promise<Omit<AgentResult, "attempts" | "model">> {
+async function converse(key: string, model: ModelChoice, base: ApiMessage[], now: LocalNow, deadline: number): Promise<Answer> {
   const messages = [...base];
   const cards: Card[] = [];
   const steps: Step[] = [];
@@ -266,7 +266,7 @@ async function converse(key: string, model: ModelChoice, base: ApiMessage[], now
     if (!calls.length) {
       const reply = cleanReply(message.content);
       if (!reply) throw new Error("empty");
-      return { reply, cards, steps, ...(memos.length ? { memo: `[catatan sistem: ${memos.join(" | ")}]` } : {}) };
+      return withMenuCards({ reply, cards, steps, ...(memos.length ? { memo: `[catatan sistem: ${memos.join(" | ")}]` } : {}) });
     }
 
     messages.push({ role: "assistant", content: message.content ?? "", tool_calls: calls });
@@ -284,6 +284,40 @@ async function converse(key: string, model: ModelChoice, base: ApiMessage[], now
     }
   }
   throw new Error("rounds");
+}
+
+/** Menu items the reply names, in the order they appear. Longer names win, so "Es Kopi Susu Kala" is not also read as a shorter item. */
+export function namedItems(reply: string): string[] {
+  const text = reply.toLowerCase();
+  const taken: { start: number; end: number; id: string }[] = [];
+  for (const item of [...menu].sort((a, b) => b.name.length - a.name.length)) {
+    const name = item.name.toLowerCase();
+    for (let start = text.indexOf(name); start >= 0; start = text.indexOf(name, start + 1)) {
+      const end = start + name.length;
+      const wholeWord = !/[a-z0-9]/.test(text[start - 1] || "") && !/[a-z0-9]/.test(text[end] || "");
+      if (wholeWord && !taken.some((span) => start < span.end && end > span.start)) taken.push({ start, end, id: item.id });
+    }
+  }
+  return [...new Set(taken.sort((a, b) => a.start - b.start).map((span) => span.id))];
+}
+
+/**
+ * Safety net: when the model recommends items in words but forgets to call show_menu_items,
+ * the guest still gets the cards. Left alone when a ticket, receipt or slot choice is on screen.
+ */
+type Answer = { reply: string; cards: Card[]; steps: Step[]; memo?: string };
+
+export function withMenuCards(result: Answer): Answer {
+  if (result.cards.length) return result;
+  const ids = namedItems(result.reply);
+  if (!ids.length || ids.length > 4) return result;
+  const note = `kartu menu ditampilkan: ${ids.join(", ")}`;
+  return {
+    ...result,
+    cards: [{ type: "menu", items: ids }],
+    steps: result.steps.includes("menu") ? result.steps : [...result.steps, "menu"],
+    memo: result.memo ? result.memo.replace(/\]$/, ` | ${note}]`) : `[catatan sistem: ${note}]`,
+  };
 }
 
 /** Slot cards are only useful while the question is open; drop them once a ticket exists. */

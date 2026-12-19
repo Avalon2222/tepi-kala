@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cafe } from "../src/data/cafe.ts";
 import { menu } from "../src/data/menu.ts";
-import { cleanReply, runTool, toolDefinitions } from "../src/lib/agent.ts";
+import { cleanReply, namedItems, runTool, toolDefinitions, withMenuCards } from "../src/lib/agent.ts";
 import { rupiah } from "../src/lib/format.ts";
 import { LIMIT_PER_WINDOW, originAllowed, rateLimit } from "../src/lib/guard.ts";
 import { clockText, knowledgeText, systemPrompt } from "../src/lib/prompt.ts";
@@ -79,4 +79,21 @@ test("only the site itself may call the chat API, within a limit", () => {
   assert.equal(last.blocked, false);
   assert.equal(rateLimit("203.0.113.9", 1_000).blocked, true);
   assert.equal(rateLimit("203.0.113.9", 1_000 + 11 * 60 * 1000).blocked, false);
+});
+
+test("items named in a reply get their cards even when the model skips the tool", () => {
+  assert.deepEqual(namedItems("Coba **Es Kopi Susu Kala** atau **Kopi Susu Pandan**, dua-duanya manis."), ["es-kopi-susu-kala", "kopi-susu-pandan"]);
+  assert.deepEqual(namedItems("Kami buka sampai jam 23.00."), []);
+
+  const plain = withMenuCards({ reply: "Coba **Es Kopi Susu Kala**.", cards: [], steps: [] });
+  assert.deepEqual(plain.cards, [{ type: "menu", items: ["es-kopi-susu-kala"] }]);
+  assert.deepEqual(plain.steps, ["menu"]);
+  assert.match(plain.memo || "", /^\[catatan sistem: kartu menu ditampilkan: es-kopi-susu-kala\]$/);
+
+  const untouched = withMenuCards({ reply: "Kami buka sampai jam 23.00.", cards: [], steps: [] });
+  assert.equal(untouched.cards.length, 0);
+  assert.equal(untouched.memo, undefined);
+
+  const everything = withMenuCards({ reply: menu.slice(0, 6).map((item) => item.name).join(", "), cards: [], steps: [] });
+  assert.equal(everything.cards.length, 0, "a long list is not turned into cards");
 });
