@@ -1,7 +1,7 @@
 import { cafe } from "../data/cafe.ts";
 import type { Lang, Step } from "./types.ts";
 
-export const STUDIO_URL = "https://adfa-stones.vercel.app";
+export const STUDIO_URL = "https://adfastones.com";
 
 /** Interface text in both languages. The assistant's own replies come from the server. */
 export const UI = {
