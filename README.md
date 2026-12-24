@@ -4,7 +4,7 @@
 
 Asisten chat AI untuk kafe. Tamu bisa bertanya soal menu dan jam buka, minta rekomendasi, reservasi meja, sampai pesan untuk pickup, semuanya lewat satu jendela chat yang terasa seperti WhatsApp. Pemilik kafe menerima hasilnya dalam bentuk tiket yang rapi dan lengkap.
 
-**Demo live: https://tepi-kala.vercel.app**
+**Demo live: https://tepikala.adfastones.com**
 
 ![Tepi Kala: chat di tengah, info kafe di kiri, inbox pemilik di kanan](docs/screenshots/01_desktop.png)
 
