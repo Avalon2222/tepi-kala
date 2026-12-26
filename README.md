@@ -102,4 +102,4 @@ Next.js 16 (App Router) · React 19 · TypeScript · CSS polos · Groq (`openai/
 
 ## Lisensi
 
-[MIT](LICENSE). Font: Fraunces dan Plus Jakarta Sans (SIL Open Font License).
+Hak cipta dilindungi, bukan open source. Lihat [LICENSE](LICENSE). Font: Fraunces dan Plus Jakarta Sans (SIL Open Font License).
